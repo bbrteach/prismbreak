@@ -21,6 +21,7 @@ export interface SavedProgress {
   endlessBestWave: number;
   highestUnlockedLevel: number;
   campaignLeaderboard: LeaderboardEntry[];
+  endlessLeaderboard: LeaderboardEntry[];
   savedCampaignRun: SavedRunSnapshot | null;
   savedEndlessRun: SavedRunSnapshot | null;
 }
@@ -47,6 +48,7 @@ function defaultProgress(): SavedProgress {
     endlessBestWave: 0,
     highestUnlockedLevel: 1,
     campaignLeaderboard: [],
+    endlessLeaderboard: [],
     savedCampaignRun: null,
     savedEndlessRun: null,
   };
@@ -59,10 +61,13 @@ export function loadProgress(): SavedProgress {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<SavedProgress>;
     const campaignLeaderboard = sanitizeLeaderboardEntries(parsed.campaignLeaderboard);
+    const endlessLeaderboard = sanitizeLeaderboardEntries(parsed.endlessLeaderboard);
+    const topEndless = getTopLeaderboardScore(endlessLeaderboard);
     return {
       bestOverallScore: Math.max(
         fallback.bestOverallScore,
         getTopLeaderboardScore(campaignLeaderboard),
+        topEndless,
         typeof parsed.bestOverallScore === 'number' ? parsed.bestOverallScore : 0,
       ),
       levelScores:
@@ -72,8 +77,10 @@ export function loadProgress(): SavedProgress {
       clearedLevels: Array.isArray(parsed.clearedLevels)
         ? parsed.clearedLevels.filter((n): n is number => typeof n === 'number')
         : [],
-      endlessBestScore:
+      endlessBestScore: Math.max(
+        topEndless,
         typeof parsed.endlessBestScore === 'number' ? parsed.endlessBestScore : 0,
+      ),
       endlessBestWave:
         typeof parsed.endlessBestWave === 'number' ? parsed.endlessBestWave : 0,
       highestUnlockedLevel: Math.max(
@@ -83,6 +90,7 @@ export function loadProgress(): SavedProgress {
           : 1,
       ),
       campaignLeaderboard,
+      endlessLeaderboard,
       savedCampaignRun: sanitizeSavedRunSnapshot(parsed.savedCampaignRun, 'campaign'),
       savedEndlessRun: sanitizeSavedRunSnapshot(parsed.savedEndlessRun, 'endless'),
     };
@@ -211,26 +219,92 @@ export function loadCampaignBestScore(): number {
   return getTopLeaderboardScore(progress.campaignLeaderboard);
 }
 
+export function loadEndlessLeaderboard(): readonly LeaderboardEntry[] {
+  return loadProgress().endlessLeaderboard;
+}
+
+export function loadEndlessBestScore(): number {
+  const progress = loadProgress();
+  return Math.max(
+    progress.endlessBestScore,
+    getTopLeaderboardScore(progress.endlessLeaderboard),
+  );
+}
+
 export function recordEndlessScore(
   score: number,
   waveReached: number,
-): { progress: SavedProgress; isNewBest: boolean } {
+): {
+  progress: SavedProgress;
+  isNewBest: boolean;
+  entries: readonly LeaderboardEntry[];
+  rank: number | null;
+  isNewRecord: boolean;
+  entryId: string | null;
+} {
   const progress = loadProgress();
   const cleanScore = Math.max(0, Math.floor(score));
+  const cleanWave = Math.max(1, Math.floor(waveReached));
   const isNewBest = cleanScore > progress.endlessBestScore;
+
+  const inserted = insertLeaderboardScore(progress.endlessLeaderboard, {
+    score: cleanScore,
+    levelReached: cleanWave,
+    completed: false,
+  });
+  progress.endlessLeaderboard = [...inserted.entries];
 
   if (isNewBest) {
     progress.endlessBestScore = cleanScore;
   }
-  if (waveReached > progress.endlessBestWave) {
-    progress.endlessBestWave = waveReached;
+  if (cleanWave > progress.endlessBestWave) {
+    progress.endlessBestWave = cleanWave;
   }
   if (cleanScore > progress.bestOverallScore) {
     progress.bestOverallScore = cleanScore;
   }
 
   saveProgress(progress);
-  return { progress, isNewBest };
+  return {
+    progress,
+    isNewBest,
+    entries: inserted.entries,
+    rank: inserted.rank,
+    isNewRecord: inserted.isNewRecord,
+    entryId: inserted.entryId,
+  };
+}
+
+export type LeaderboardResetTarget = 'campaign' | 'endless' | 'all';
+
+/**
+ * Resets Campaign, Endless, or all leaderboard entries and recalculates cached best scores.
+ */
+export function resetLeaderboards(
+  target: LeaderboardResetTarget = 'all',
+): SavedProgress {
+  const progress = loadProgress();
+
+  if (target === 'campaign' || target === 'all') {
+    progress.campaignLeaderboard = [];
+    progress.levelScores = {};
+  }
+  if (target === 'endless' || target === 'all') {
+    progress.endlessLeaderboard = [];
+    progress.endlessBestScore = 0;
+    progress.endlessBestWave = 0;
+  }
+
+  const remainingLevelBests = Object.values(progress.levelScores);
+  progress.bestOverallScore = Math.max(
+    0,
+    getTopLeaderboardScore(progress.campaignLeaderboard),
+    getTopLeaderboardScore(progress.endlessLeaderboard),
+    ...remainingLevelBests,
+  );
+
+  saveProgress(progress);
+  return progress;
 }
 
 export function loadHighScore(levelId?: number): number {

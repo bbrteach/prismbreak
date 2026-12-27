@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TUNING } from '../src/config/tuning.ts';
 import { createBoard, getBrickAt } from '../src/core/board.ts';
+import { resolveBrickHit } from '../src/core/rules.ts';
 import {
   rebuildBoardFromSnapshot,
   sanitizeSavedRunSnapshot,
@@ -17,6 +18,11 @@ describe('saved run snapshots (save & continue)', () => {
       ],
       4,
     );
+    // Unprimed initially; hit once to explicitly prime the three 0s
+    expect(getBrickAt(board, 0, 0)?.primed).toBe(false);
+    expect(resolveBrickHit(board, 0, 0, 3).kind).toBe('prime');
+    expect(getBrickAt(board, 0, 0)?.primed).toBe(true);
+
     const cells = serializeBoardBricks(board);
     expect(cells).toHaveLength(5);
 
@@ -33,8 +39,8 @@ describe('saved run snapshots (save & continue)', () => {
       bricks: cells,
       colorQueue: { currentColor: 2, upcoming: [3, 0], colorCount: 4 },
       lives: 2,
-      score: 600,
-      runScore: 4200,
+      score: 6000,
+      runScore: 42000,
       slowMoRemainingSec: 7.4,
       ballSpeed: 460,
       elapsedSec: 32,
@@ -43,13 +49,13 @@ describe('saved run snapshots (save & continue)', () => {
     const sanitized = sanitizeSavedRunSnapshot(snapshot, 'campaign');
     expect(sanitized).not.toBeNull();
     expect(sanitized!.lives).toBe(2);
-    expect(sanitized!.runScore).toBe(4200);
+    expect(sanitized!.runScore).toBe(42000);
     expect(sanitized!.slowMoRemainingSec).toBeCloseTo(7.4, 5);
 
     const rebuilt = rebuildBoardFromSnapshot(sanitized!);
     expect(rebuilt).not.toBeNull();
     expect(rebuilt!.bricks.size).toBe(5);
-    // The three 0s are primed; isolated brick (0,4) is cracked
+    // Explicitly primed three 0s stay primed; isolated brick (0,4) is cracked
     expect(getBrickAt(rebuilt!, 0, 0)?.primed).toBe(true);
     expect(getBrickAt(rebuilt!, 0, 4)?.cracked).toBe(true);
   });

@@ -86,13 +86,16 @@ export function resolveBrickHit(
   col: number,
   ballColor: ColorIndex,
   minGroup: number = TUNING.rules.minGroup,
+  hitMultiplier: number = 1,
 ): HitResult {
   const struck = getBrickAt(board, row, col);
   if (!struck) {
     throw new Error(`No brick exists at (${row}, ${col}).`);
   }
 
-  // Rule 6: Stranded/cracked bricks break in one hit for base points.
+  const safeHitMult = Math.max(1, Math.floor(hitMultiplier));
+
+  // Rule 6: Stranded/cracked bricks break in one hit for base points * hitMultiplier.
   if (struck.cracked) {
     board.bricks.delete(coordKey(row, col));
     const { newlyCracked, newlyPrimed } = refreshBoardStates(board, minGroup);
@@ -102,7 +105,8 @@ export function resolveBrickHit(
     return {
       kind: 'cracked',
       struck,
-      points: calculateCrackedBrickScore(),
+      points: calculateCrackedBrickScore(safeHitMult),
+      hitMultiplier: safeHitMult,
       remainingBricks,
       levelCleared: remainingBricks === 0,
       newlyCracked,
@@ -116,11 +120,26 @@ export function resolveBrickHit(
   const { bricks: group, distances } = findSameColorGroup(board, row, col);
 
   if (group.length >= minGroup) {
+    // Explicit priming rule: 3+ consecutive same-color blocks do NOT shatter until primed
+    // (either by hitting the group once or by an adjacent block changing to the same color).
+    if (!struck.primed) {
+      refreshBoardStates(board, minGroup, new Set([struck.id]));
+      return {
+        kind: 'prime',
+        struck,
+        primed: group,
+        distances,
+        color: struck.color,
+        remainingBricks: board.bricks.size,
+        levelCleared: false,
+      };
+    }
+
     for (const brick of group) {
       board.bricks.delete(coordKey(brick.row, brick.col));
     }
     const colorMatch = ballColor === struck.color;
-    const score = calculateShatterScore(group.length, minGroup, colorMatch);
+    const score = calculateShatterScore(group.length, minGroup, colorMatch, safeHitMult);
     const { newlyCracked, newlyPrimed } = refreshBoardStates(board, minGroup);
     const { swept: strandedSwept, penalty: strandedPenalty } =
       sweepIfOnlyStrandedRemain(board);
@@ -149,12 +168,15 @@ export function resolveBrickHit(
     board.colorCount,
   );
 
+  const activatedIds = new Set<number>();
   for (const brick of group) {
     brick.color = targetColor;
+    activatedIds.add(brick.id);
   }
 
-  // Rule 4: Recoloring never shatters; merging into >= MIN_GROUP makes the group primed.
-  const { primedGroups, newlyPrimed } = refreshBoardStates(board, minGroup);
+  // Rule 4: Recoloring never shatters; merging into >= MIN_GROUP primes the group
+  // (including priming any adjacent unprimed 3+ group of targetColor).
+  const { primedGroups, newlyPrimed } = refreshBoardStates(board, minGroup, activatedIds);
 
   return {
     kind: 'recolor',
@@ -172,8 +194,8 @@ export function resolveBrickHit(
 }
 
 /**
- * Creates a pure game session combining board, color queue, score, lives, and
- * optional carryover (so remaining balls and cumulative campaign run score persist across levels).
+ * Creates a pure game session combining board, color queue, score, lives, hit combo
+ * multiplier, and optional carryover across levels.
  */
 export function createGameSession(
   board: BoardState,
@@ -197,6 +219,7 @@ export function createGameSession(
     ),
     score: carryover?.levelScore ?? 0,
     runScore,
+    hitMultiplier: 1,
     lives: startingLives,
     status: board.bricks.size === 0 ? 'won' : 'serving',
     elapsedSec: 0,
@@ -219,7 +242,8 @@ export function extractSessionCarryover(
 }
 
 /**
- * Rule 1: Each time the ball hits the paddle, it takes the next color from the queue.
+ * Rule 1: Each time the ball hits the paddle, it takes the next color from the queue
+ * and resets the brick-hit combo multiplier back to 1.
  */
 export function applyPaddleHit(
   session: GameSessionState,
@@ -227,6 +251,7 @@ export function applyPaddleHit(
 ): ColorIndex {
   const { state, newColor } = advanceColorQueue(session.colorQueue, rng);
   session.colorQueue = state;
+  session.hitMultiplier = 1;
   return newColor;
 }
 
@@ -243,22 +268,35 @@ export function awardLevelClearBonusBall(session: GameSessionState): number {
 }
 
 /**
- * Applies a brick hit inside a session, updating score, win status,
- * and awarding +1 free ball (capped at 3) when the level is cleared.
+ * Applies a brick hit inside a session:
+ * - Scores points using the active `hitMultiplier` (starts at 1)
+ * - Increments `hitMultiplier` by +1 on every brick hit
+ * - Deducts stranded-sweep penalties (clamped at 0)
+ * - Awards +1 free ball (capped at 3) when the level is cleared.
  */
 export function applyBrickHit(
   session: GameSessionState,
   row: number,
   col: number,
   minGroup: number = TUNING.rules.minGroup,
-): { result: HitResult; bonusBallsAwarded: number } {
+): {
+  result: HitResult;
+  bonusBallsAwarded: number;
+  hitMultiplierUsed: number;
+  nextHitMultiplier: number;
+} {
+  const hitMultiplierUsed = Math.max(1, Math.floor(session.hitMultiplier));
   const result = resolveBrickHit(
     session.board,
     row,
     col,
     session.colorQueue.currentColor,
     minGroup,
+    hitMultiplierUsed,
   );
+
+  // Every brick hit increases the combo multiplier by 1 until paddle hit or ball loss.
+  session.hitMultiplier = hitMultiplierUsed + 1;
 
   let gained = 0;
   let penalty = 0;
@@ -286,16 +324,23 @@ export function applyBrickHit(
     bonusBallsAwarded = awardLevelClearBonusBall(session);
   }
 
-  return { result, bonusBallsAwarded };
+  return {
+    result,
+    bonusBallsAwarded,
+    hitMultiplierUsed,
+    nextHitMultiplier: session.hitMultiplier,
+  };
 }
 
 /**
  * Rule 7: Player starts with 3 lives and loses one when the ball falls past the paddle.
+ * Resets the brick-hit combo multiplier back to 1.
  */
 export function applyBallLost(session: GameSessionState): {
   livesRemaining: number;
   gameOver: boolean;
 } {
+  session.hitMultiplier = 1;
   session.lives = Math.max(0, session.lives - 1);
   if (session.lives === 0) {
     session.status = 'lost';

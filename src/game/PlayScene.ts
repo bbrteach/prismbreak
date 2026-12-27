@@ -57,7 +57,7 @@ import type { UserSettings } from '../platform/settings.ts';
 import {
   clearRunSnapshot,
   loadCampaignBestScore,
-  loadProgress,
+  loadEndlessBestScore,
   loadRunSnapshot,
   recordCampaignRun,
   recordEndlessScore,
@@ -216,6 +216,7 @@ export class PlayScene extends Phaser.Scene {
   private scoreLabelText!: Phaser.GameObjects.Text;
   private scoreValueText!: Phaser.GameObjects.Text;
   private bestValueText!: Phaser.GameObjects.Text;
+  private comboText!: Phaser.GameObjects.Text;
   private livesLabelText!: Phaser.GameObjects.Text;
   private queueLabelText!: Phaser.GameObjects.Text;
   private slowMoLabelText!: Phaser.GameObjects.Text;
@@ -365,6 +366,18 @@ export class PlayScene extends Phaser.Scene {
         color: '#8ba4d6',
       })
       .setDepth(17);
+
+    this.comboText = this.add
+      .text(0, 0, '', {
+        fontFamily,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#ffe885',
+        stroke: '#060913',
+        strokeThickness: 3,
+      })
+      .setDepth(17)
+      .setVisible(false);
 
     this.livesLabelText = this.add
       .text(0, 0, 'BALLS', {
@@ -546,7 +559,7 @@ export class PlayScene extends Phaser.Scene {
     this.isEndless = isEndless;
     this.endlessWave = isEndless ? snap.endlessWave : 1;
     this.displayedBestScore = isEndless
-      ? Math.max(loadProgress().endlessBestScore, snap.score)
+      ? Math.max(loadEndlessBestScore(), snap.score)
       : Math.max(loadCampaignBestScore(), snap.runScore);
 
     const restoredBoard =
@@ -786,6 +799,7 @@ export class PlayScene extends Phaser.Scene {
       this.scoreLabelText.setVisible(false);
       this.scoreValueText.setVisible(false);
       this.bestValueText.setVisible(false);
+      this.comboText.setVisible(false);
       this.livesLabelText.setVisible(false);
       this.queueLabelText.setVisible(false);
       this.slowMoLabelText.setVisible(false);
@@ -1004,7 +1018,7 @@ export class PlayScene extends Phaser.Scene {
     this.isEndless = endless;
     this.endlessWave = waveNumber;
     this.displayedBestScore = endless
-      ? loadProgress().endlessBestScore
+      ? loadEndlessBestScore()
       : Math.max(loadCampaignBestScore(), carryover?.runScore ?? 0);
 
     const board = createBoard(level.grid, level.colorCount);
@@ -1082,11 +1096,12 @@ export class PlayScene extends Phaser.Scene {
   private startMegaTally(score: ShatterScore, swatchHex: number, glowCss: string): void {
     const stepSec = TUNING.effects.megaTallyStepMs / 1000;
     const rawBase = score.count * TUNING.scoring.baseBrickPoints;
+    const preCombo = score.basePoints + score.bonusPoints;
     const steps: MegaTallyStep[] = [
       {
         triggerAtSec: 0.04,
         title: `${score.count} BRICK MEGA SHATTER!`,
-        detail: `BASE  ${score.count} × 100 = ${rawBase.toLocaleString()}`,
+        detail: `BASE  ${score.count} × ${TUNING.scoring.baseBrickPoints.toLocaleString()} = ${rawBase.toLocaleString()}`,
         colorCss: glowCss,
         isFinal: false,
         isMatch: false,
@@ -1108,7 +1123,7 @@ export class PlayScene extends Phaser.Scene {
       steps.push({
         triggerAtSec: nextT,
         title: 'COLOR MATCH ×1.5!',
-        detail: `${score.basePoints.toLocaleString()} + ${score.bonusPoints.toLocaleString()} BONUS`,
+        detail: `${score.basePoints.toLocaleString()} + ${score.bonusPoints.toLocaleString()} = ${preCombo.toLocaleString()}`,
         colorCss: '#ffe89c',
         isFinal: false,
         isMatch: true,
@@ -1117,10 +1132,29 @@ export class PlayScene extends Phaser.Scene {
       nextT += stepSec;
     }
 
+    if (score.hitMultiplier > 1) {
+      steps.push({
+        triggerAtSec: nextT,
+        title: `HIT COMBO ×${score.hitMultiplier}!`,
+        detail: `${preCombo.toLocaleString()} × ${score.hitMultiplier} = ${score.points.toLocaleString()}`,
+        colorCss: '#7affba',
+        isFinal: false,
+        isMatch: false,
+        fired: false,
+      });
+      nextT += stepSec;
+    }
+
     steps.push({
       triggerAtSec: nextT,
       title: `+${score.points.toLocaleString()}!`,
-      detail: score.colorMatch ? 'MEGA COLOR MATCH SHATTER' : 'MEGA SHATTER TOTAL',
+      detail: score.colorMatch
+        ? score.hitMultiplier > 1
+          ? `MEGA MATCH ×${score.hitMultiplier} COMBO`
+          : 'MEGA COLOR MATCH SHATTER'
+        : score.hitMultiplier > 1
+          ? `MEGA ×${score.hitMultiplier} COMBO TOTAL`
+          : 'MEGA SHATTER TOTAL',
       colorCss: '#ffe89c',
       isFinal: true,
       isMatch: score.colorMatch,
@@ -1524,12 +1558,12 @@ export class PlayScene extends Phaser.Scene {
       profile: this.layout.profile,
       getBricks: () => this.getActiveBrickColliders(),
       onBrickHit: (collider, impact) => {
-        const { result, bonusBallsAwarded } = applyBrickHit(
+        const { result, bonusBallsAwarded, nextHitMultiplier } = applyBrickHit(
           this.session,
           collider.row,
           collider.col,
         );
-        this.onBrickResolved(result, impact, bonusBallsAwarded);
+        this.onBrickResolved(result, impact, bonusBallsAwarded, nextHitMultiplier);
         if (result.levelCleared) {
           // Immediately halt remaining physics substeps and freeze old ball
           this.ball.vx = 0;
@@ -1563,6 +1597,7 @@ export class PlayScene extends Phaser.Scene {
         const newColor = applyPaddleHit(this.session);
         const swatch = getSwatch(newColor);
         this.paddlePulseSec = 0.24;
+        this.updateHudTexts();
         this.services.sound.playPaddleBounce(evt.hitOffset);
         this.services.haptics.paddleTap();
         if (!settings.reducedMotion) {
@@ -1592,11 +1627,12 @@ export class PlayScene extends Phaser.Scene {
   private finishMatch(won: boolean): void {
     if (this.isEndless) {
       clearRunSnapshot('endless');
-      const { progress, isNewBest } = recordEndlessScore(
-        this.session.score,
-        this.endlessWave,
+      const recorded = recordEndlessScore(this.session.score, this.endlessWave);
+      const endlessBest = Math.max(
+        recorded.progress.endlessBestScore,
+        recorded.entries[0]?.score ?? this.session.score,
       );
-      this.displayedBestScore = progress.endlessBestScore;
+      this.displayedBestScore = endlessBest;
       this.updateHudTexts();
       this.paused = true;
       this.services.onLevelResults({
@@ -1607,11 +1643,13 @@ export class PlayScene extends Phaser.Scene {
         levelName: `Wave ${this.endlessWave}`,
         score: this.session.score,
         runScore: this.session.runScore,
-        levelBest: progress.endlessBestScore,
-        isNewBest: isNewBest && this.session.score > 0,
+        levelBest: endlessBest,
+        isNewBest: (recorded.isNewRecord || recorded.isNewBest) && this.session.score > 0,
         livesRemaining: 0,
         bonusBallAwarded: false,
         campaignComplete: false,
+        leaderboardRank: recorded.rank,
+        leaderboardEntryId: recorded.entryId,
       });
       return;
     }
@@ -1688,6 +1726,7 @@ export class PlayScene extends Phaser.Scene {
     result: HitResult,
     impact: ImpactInfo,
     bonusBallsAwarded: number,
+    nextHitMultiplier: number,
   ): void {
     const settings = this.services.getSettings();
     const pan = this.logicalXToPan(impact.x);
@@ -1701,7 +1740,55 @@ export class PlayScene extends Phaser.Scene {
       this.updateCoachHint();
     }
 
-    if (result.kind === 'recolor') {
+    if (result.kind === 'prime') {
+      const swatch = getSwatch(result.color);
+      const centroid = this.computeBricksCentroid(result.primed);
+
+      for (const brick of result.primed) {
+        const vis = this.brickVisuals.get(brick.id);
+        if (!vis) continue;
+        const dist = result.distances.get(brick.id) ?? 0;
+        if (settings.reducedMotion || dist === 0) {
+          vis.flashAlpha = 0.85;
+          if (!settings.reducedMotion) {
+            vis.squashActive = true;
+            vis.squashElapsedSec = 0;
+          }
+        } else {
+          vis.pendingColor = result.color;
+          vis.rippleDelaySec = (dist * TUNING.effects.recolorRippleStepMs) / 1000;
+        }
+      }
+
+      if (!settings.reducedMotion) {
+        this.vfx.spawnLightFlash(impact.x, impact.y, swatch.glowHex, 56, 0.2, 0.7);
+        this.vfx.spawnShockwave(
+          impact.x,
+          impact.y,
+          swatch.glowHex,
+          12,
+          70 + result.primed.length * 14,
+          0.3,
+          0.65,
+        );
+      }
+
+      this.services.sound.playRecolorChime(
+        result.color,
+        result.primed.length,
+        true,
+        pan,
+      );
+      this.services.haptics.recolorTap();
+
+      const comboTag = nextHitMultiplier > 1 ? ` · ×${nextHitMultiplier}` : '';
+      this.spawnScorePopup(centroid.x, centroid.y, `PRIMED!${comboTag}`, swatch.glowCss, 16);
+
+      if (this.tutorialStage === 'recolor') {
+        this.tutorialStage = 'prime';
+        this.updateCoachHint();
+      }
+    } else if (result.kind === 'recolor') {
       const swatch = getSwatch(result.newColor);
 
       for (const brick of result.recolored) {
@@ -1754,6 +1841,26 @@ export class PlayScene extends Phaser.Scene {
       );
       this.services.haptics.recolorTap();
 
+      if (result.newlyPrimed.length > 0) {
+        const primedCentroid = this.computeBricksCentroid(result.newlyPrimed);
+        const comboTag = nextHitMultiplier > 1 ? ` · ×${nextHitMultiplier}` : '';
+        this.spawnScorePopup(
+          primedCentroid.x,
+          primedCentroid.y,
+          `PRIMED!${comboTag}`,
+          swatch.glowCss,
+          15,
+        );
+      } else if (nextHitMultiplier >= 2) {
+        this.spawnScorePopup(
+          impact.x,
+          impact.y - 8,
+          `×${nextHitMultiplier}`,
+          '#ffe885',
+          13,
+        );
+      }
+
       if (this.tutorialStage === 'recolor') {
         this.tutorialStage = 'prime';
         this.updateCoachHint();
@@ -1797,7 +1904,14 @@ export class PlayScene extends Phaser.Scene {
       if (refillSlowMoForSmash(this.playerSlowMo, 1, 'cracked', false) > 0) {
         this.slowMoRefillFlashSec = 0.25;
       }
-      this.spawnScorePopup(cx, cy, `+${result.points}`, '#f0f6ff', 15);
+      const comboSuffix = result.hitMultiplier > 1 ? ` ×${result.hitMultiplier}` : '';
+      this.spawnScorePopup(
+        cx,
+        cy,
+        `+${result.points.toLocaleString()}${comboSuffix}`,
+        result.hitMultiplier > 1 ? '#ffe885' : '#f0f6ff',
+        15,
+      );
     } else if (result.kind === 'shatter') {
       const count = result.shattered.length;
       const swatch = getSwatch(result.struck.color);
@@ -1930,12 +2044,20 @@ export class PlayScene extends Phaser.Scene {
         const multLabel =
           result.score.multiplier > 1 ? ` ×${result.score.multiplier.toFixed(1)}` : '';
         const matchTag = isColorMatch ? ' MATCH!' : '';
-        const popupSize = count >= 7 ? 22 : isColorMatch || count >= 5 ? 19 : 16;
-        const popupColor = isColorMatch ? '#ffe89c' : swatch.glowCss;
+        const comboTag =
+          result.score.hitMultiplier > 1 ? ` · ×${result.score.hitMultiplier}` : '';
+        const popupSize =
+          count >= 7 || result.score.hitMultiplier >= 3
+            ? 22
+            : isColorMatch || count >= 5
+              ? 19
+              : 16;
+        const popupColor =
+          isColorMatch || result.score.hitMultiplier > 1 ? '#ffe89c' : swatch.glowCss;
         this.spawnScorePopup(
           centroid.x,
           centroid.y,
-          `+${result.score.points}${multLabel}${matchTag}`,
+          `+${result.score.points.toLocaleString()}${multLabel}${matchTag}${comboTag}`,
           popupColor,
           popupSize,
         );
@@ -2074,7 +2196,7 @@ export class PlayScene extends Phaser.Scene {
           this.spawnScorePopup(
             cx,
             cy,
-            `-${TUNING.scoring.strandedSweepPenaltyPoints}`,
+            `-${TUNING.scoring.strandedSweepPenaltyPoints.toLocaleString()}`,
             '#ff8ba7',
             18,
           );
@@ -2226,6 +2348,16 @@ export class PlayScene extends Phaser.Scene {
     const liveScore = this.isEndless ? this.session.score : this.session.runScore;
     this.scoreValueText.setText(liveScore.toLocaleString());
     this.bestValueText.setText(`BEST ${this.displayedBestScore.toLocaleString()}`);
+
+    const mult = this.session.hitMultiplier;
+    if (this.inActiveMatch && mult > 1) {
+      this.comboText
+        .setText(`COMBO ×${mult}`)
+        .setColor(mult >= 5 ? '#ff9ad0' : mult >= 3 ? '#7affba' : '#ffe885')
+        .setVisible(true);
+    } else {
+      this.comboText.setVisible(false);
+    }
   }
 
   private updateCoachHint(): void {
@@ -2253,7 +2385,7 @@ export class PlayScene extends Phaser.Scene {
 
     if (this.tutorialStage === 'recolor') {
       this.coachHintText
-        .setText('Hit bricks to recolor them into matching groups of 3+')
+        .setText('Hit bricks to recolor or prime matching groups of 3+')
         .setColor('#9bf7ff')
         .setVisible(true);
     } else if (this.tutorialStage === 'prime') {
@@ -2263,7 +2395,7 @@ export class PlayScene extends Phaser.Scene {
         .setVisible(true);
     } else if (this.tutorialStage === 'bonus') {
       this.coachHintText
-        .setText('Tip: Shatter with the same ball color for +50% MATCH bonus!')
+        .setText('Tip: Chain brick hits for combo ×N · Match ball color for +50%!')
         .setColor('#ffe89c')
         .setVisible(true);
     } else {
@@ -2321,7 +2453,11 @@ export class PlayScene extends Phaser.Scene {
         .setWordWrapWidth(hud.width - 20)
         .setVisible(true);
       this.scoreLabelText.setPosition(x, hud.y + 58);
-      this.scoreValueText.setPosition(x, hud.y + 72).setFontSize(22);
+      this.comboText
+        .setOrigin(1, 0)
+        .setPosition(hud.x + hud.width - 12, hud.y + 56)
+        .setFontSize(11);
+      this.scoreValueText.setPosition(x, hud.y + 72).setFontSize(20);
       this.bestValueText.setPosition(x, hud.y + 98);
       this.livesLabelText.setPosition(x, hud.y + 126);
       this.queueLabelText.setPosition(x, hud.y + 172);
@@ -2335,11 +2471,15 @@ export class PlayScene extends Phaser.Scene {
       this.slowMoLabelText.setVisible(false);
       this.slowMoValueText.setVisible(false);
       this.scoreLabelText.setPosition(hud.x + 10, hud.y + 7);
-      this.scoreValueText.setPosition(hud.x + 10, hud.y + 19).setFontSize(20);
+      this.scoreValueText.setPosition(hud.x + 10, hud.y + 19).setFontSize(19);
       this.bestValueText.setPosition(hud.x + 10, hud.y + 43);
 
       const livesX = hud.x + hud.width * 0.42;
       this.livesLabelText.setPosition(livesX, hud.y + 7);
+      this.comboText
+        .setOrigin(0, 0)
+        .setPosition(livesX, hud.y + 42)
+        .setFontSize(11);
 
       const queueX = hud.x + hud.width - 96;
       this.queueLabelText.setPosition(queueX, hud.y + 7);

@@ -192,11 +192,19 @@ export function findPrimedGroups(
 
 /**
  * Recomputes `cracked` and `primed` flags across the entire board.
- * Returns lists of bricks that transitioned into `primed` or `cracked` on this update.
+ *
+ * Explicit priming rule:
+ * - A same-color group of size >= minGroup does NOT become primed automatically at
+ *   board creation or just by existing. It becomes primed only if:
+ *     (a) at least one brick in the group was ALREADY primed, OR
+ *     (b) at least one brick in the group is in `activatedBrickIds` (just struck
+ *         or just recolored to match this group).
+ * - Any group smaller than `minGroup` (or cracked/stranded) is always unprimed.
  */
 export function refreshBoardStates(
   board: BoardState,
   minGroup: number = TUNING.rules.minGroup,
+  activatedBrickIds?: ReadonlySet<number>,
 ): {
   primedGroups: Brick[][];
   newlyPrimed: Brick[];
@@ -205,11 +213,19 @@ export function refreshBoardStates(
   const strandedSet = new Set<number>(
     findStrandedBricks(board, minGroup).map((b) => b.id),
   );
-  const primedGroups = findPrimedGroups(board, minGroup);
+  const matchingGroups = findPrimedGroups(board, minGroup);
+  const activePrimedGroups: Brick[][] = [];
   const primedSet = new Set<number>();
-  for (const group of primedGroups) {
-    for (const b of group) {
-      primedSet.add(b.id);
+
+  for (const group of matchingGroups) {
+    const alreadyPrimed = group.some((b) => b.primed);
+    const newlyActivated =
+      activatedBrickIds !== undefined && group.some((b) => activatedBrickIds.has(b.id));
+    if (alreadyPrimed || newlyActivated) {
+      activePrimedGroups.push(group);
+      for (const b of group) {
+        primedSet.add(b.id);
+      }
     }
   }
 
@@ -231,5 +247,5 @@ export function refreshBoardStates(
     brick.primed = nextPrimed;
   }
 
-  return { primedGroups, newlyPrimed, newlyCracked };
+  return { primedGroups: activePrimedGroups, newlyPrimed, newlyCracked };
 }

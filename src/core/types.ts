@@ -28,6 +28,7 @@ export interface ShatterScore {
   readonly basePoints: number;
   readonly colorMatch: boolean;
   readonly bonusPoints: number;
+  readonly hitMultiplier: number;
   readonly points: number;
 }
 
@@ -35,6 +36,7 @@ export interface CrackedHitResult {
   readonly kind: 'cracked';
   readonly struck: Brick;
   readonly points: number;
+  readonly hitMultiplier: number;
   readonly remainingBricks: number;
   readonly levelCleared: boolean;
   readonly newlyCracked: readonly Brick[];
@@ -57,6 +59,16 @@ export interface ShatterHitResult {
   readonly strandedPenalty: number;
 }
 
+export interface PrimeHitResult {
+  readonly kind: 'prime';
+  readonly struck: Brick;
+  readonly primed: readonly Brick[];
+  readonly distances: ReadonlyMap<number, number>;
+  readonly color: ColorIndex;
+  readonly remainingBricks: number;
+  readonly levelCleared: false;
+}
+
 export interface RecolorHitResult {
   readonly kind: 'recolor';
   readonly struck: Brick;
@@ -71,7 +83,11 @@ export interface RecolorHitResult {
   readonly levelCleared: false;
 }
 
-export type HitResult = CrackedHitResult | ShatterHitResult | RecolorHitResult;
+export type HitResult =
+  | CrackedHitResult
+  | ShatterHitResult
+  | PrimeHitResult
+  | RecolorHitResult;
 
 export interface Rect {
   readonly x: number;
@@ -131,6 +147,7 @@ export interface GameSessionState {
   colorQueue: ColorQueueState;
   score: number; // score earned in current level (or current endless run)
   runScore: number; // cumulative score across levels in the current campaign run
+  hitMultiplier: number; // starts at 1, +1 per brick hit, resets on paddle hit or ball lost
   lives: number;
   status: SessionStatus;
   elapsedSec: number;

@@ -1,5 +1,5 @@
 import { TUNING } from '../config/tuning.ts';
-import { createBoard } from './board.ts';
+import { createBoard, getBrickAt, refreshBoardStates } from './board.ts';
 import type { BoardState, ColorIndex, ColorQueueState } from './types.ts';
 
 export type SavedRunMode = 'campaign' | 'endless';
@@ -8,6 +8,7 @@ export interface SavedBrickCell {
   readonly row: number;
   readonly col: number;
   readonly color: ColorIndex;
+  readonly primed?: boolean;
 }
 
 export interface SavedRunSnapshot {
@@ -37,15 +38,19 @@ export interface SavedRunSnapshot {
 export function serializeBoardBricks(board: BoardState): SavedBrickCell[] {
   const cells: SavedBrickCell[] = [];
   for (const brick of board.bricks.values()) {
-    cells.push({ row: brick.row, col: brick.col, color: brick.color });
+    cells.push(
+      brick.primed
+        ? { row: brick.row, col: brick.col, color: brick.color, primed: true }
+        : { row: brick.row, col: brick.col, color: brick.color },
+    );
   }
   cells.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col));
   return cells;
 }
 
 /**
- * Reconstructs a full BoardState (with recomputed primed & cracked states) from a saved snapshot.
- * Returns null if the snapshot has `bricks === null` (caller should load the fresh level grid).
+ * Reconstructs a full BoardState (with preserved primed groups and recomputed cracked states)
+ * from a saved snapshot. Returns null if `bricks === null`.
  */
 export function rebuildBoardFromSnapshot(snapshot: SavedRunSnapshot): BoardState | null {
   if (!snapshot.bricks || snapshot.bricks.length === 0) return null;
@@ -66,7 +71,21 @@ export function rebuildBoardFromSnapshot(snapshot: SavedRunSnapshot): BoardState
   }
 
   const board = createBoard(grid, snapshot.colorCount);
-  return board.bricks.size > 0 ? board : null;
+  if (board.bricks.size === 0) return null;
+
+  // Re-activate any bricks that were explicitly primed when saved
+  const primedIds = new Set<number>();
+  for (const cell of snapshot.bricks) {
+    if (cell.primed) {
+      const b = getBrickAt(board, cell.row, cell.col);
+      if (b) primedIds.add(b.id);
+    }
+  }
+  if (primedIds.size > 0) {
+    refreshBoardStates(board, TUNING.rules.minGroup, primedIds);
+  }
+
+  return board;
 }
 
 /**
@@ -113,7 +132,11 @@ export function sanitizeSavedRunSnapshot(
       const c = typeof cell.col === 'number' && Number.isFinite(cell.col) ? Math.floor(cell.col) : -1;
       const col = typeof cell.color === 'number' && Number.isFinite(cell.color) ? Math.floor(cell.color) : -1;
       if (r >= 0 && r < rows && c >= 0 && c < cols && col >= 0 && col < colorCount) {
-        parsed.push({ row: r, col: c, color: col });
+        parsed.push(
+          cell.primed === true
+            ? { row: r, col: c, color: col, primed: true }
+            : { row: r, col: c, color: col },
+        );
       }
     }
     if (parsed.length === 0) return null;

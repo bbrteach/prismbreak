@@ -26,67 +26,83 @@ import {
 } from '../src/core/scoring.ts';
 
 describe('scoring', () => {
-  it('matches every required shatter scoring example (MIN_GROUP = 3)', () => {
+  it('matches every 10x shatter scoring example (MIN_GROUP = 3, hitMultiplier = 1)', () => {
     expect(calculateShatterScore(3)).toMatchObject({
       count: 3,
       multiplier: 1.0,
-      basePoints: 300,
+      basePoints: 3000,
       colorMatch: false,
       bonusPoints: 0,
-      points: 300,
+      hitMultiplier: 1,
+      points: 3000,
     });
     expect(calculateShatterScore(4)).toMatchObject({
       count: 4,
       multiplier: 1.5,
-      basePoints: 600,
+      basePoints: 6000,
       colorMatch: false,
-      points: 600,
+      hitMultiplier: 1,
+      points: 6000,
     });
     expect(calculateShatterScore(5)).toMatchObject({
       count: 5,
       multiplier: 2.0,
-      basePoints: 1000,
+      basePoints: 10000,
       colorMatch: false,
-      points: 1000,
+      hitMultiplier: 1,
+      points: 10000,
     });
     expect(calculateShatterScore(8)).toMatchObject({
       count: 8,
       multiplier: 3.5,
-      basePoints: 2800,
+      basePoints: 28000,
       colorMatch: false,
-      points: 2800,
+      hitMultiplier: 1,
+      points: 28000,
     });
   });
 
-  it('awards a +50% color-match bonus when shattered with a same-colored ball', () => {
+  it('awards a +50% color-match bonus and applies brick-hit combo multiplier', () => {
     expect(calculateShatterScore(3, 3, true)).toMatchObject({
-      basePoints: 300,
+      basePoints: 3000,
       colorMatch: true,
-      bonusPoints: 150,
-      points: 450,
+      bonusPoints: 1500,
+      hitMultiplier: 1,
+      points: 4500,
     });
     expect(calculateShatterScore(4, 3, true)).toMatchObject({
-      basePoints: 600,
+      basePoints: 6000,
       colorMatch: true,
-      bonusPoints: 300,
-      points: 900,
+      bonusPoints: 3000,
+      hitMultiplier: 1,
+      points: 9000,
     });
     expect(calculateShatterScore(5, 3, true)).toMatchObject({
-      basePoints: 1000,
+      basePoints: 10000,
       colorMatch: true,
-      bonusPoints: 500,
-      points: 1500,
+      bonusPoints: 5000,
+      hitMultiplier: 1,
+      points: 15000,
     });
     expect(calculateShatterScore(8, 3, true)).toMatchObject({
-      basePoints: 2800,
+      basePoints: 28000,
       colorMatch: true,
-      bonusPoints: 1400,
-      points: 4200,
+      bonusPoints: 14000,
+      hitMultiplier: 1,
+      points: 42000,
+    });
+    // Combo multiplier multiplies the post-color-match total cleanly
+    expect(calculateShatterScore(3, 3, true, 4)).toMatchObject({
+      basePoints: 3000,
+      bonusPoints: 1500,
+      hitMultiplier: 4,
+      points: 18000,
     });
   });
 
-  it('computes cracked brick score as 100 base points', () => {
-    expect(calculateCrackedBrickScore()).toBe(100);
+  it('computes cracked brick score as 1,000 base points scaled by combo multiplier', () => {
+    expect(calculateCrackedBrickScore()).toBe(1000);
+    expect(calculateCrackedBrickScore(3)).toBe(3000);
   });
 
   it('throws if shatter count is smaller than MIN_GROUP', () => {
@@ -127,7 +143,7 @@ describe('groups & flood fill', () => {
     expect(board.bricks.size).toBe(3);
   });
 
-  it('shatters a group of 3 regardless of ball color (and grants bonus on color match)', () => {
+  it('requires 3+ same-color bricks to be hit once to prime before shattering on next hit', () => {
     const board = createBoard(
       [
         [1, 1, 1, 0],
@@ -136,9 +152,26 @@ describe('groups & flood fill', () => {
       ],
       4,
     );
-    // Ball color is 3 (different from brick color 1), still shatters for base 300!
-    const result = resolveBrickHit(board, 0, 1, 3);
+    // 3 consecutive color-1 bricks start UNPRIMED until hit or merged!
+    expect(getBrickAt(board, 0, 0)?.primed).toBe(false);
+    expect(getBrickAt(board, 0, 1)?.primed).toBe(false);
+    expect(getBrickAt(board, 0, 2)?.primed).toBe(false);
 
+    // 1st hit primes the group without shattering or recoloring
+    const primeRes = resolveBrickHit(board, 0, 1, 3);
+    expect(primeRes.kind).toBe('prime');
+    if (primeRes.kind === 'prime') {
+      expect(primeRes.primed).toHaveLength(3);
+      expect(primeRes.color).toBe(1);
+      expect(primeRes.remainingBricks).toBe(7);
+      expect(primeRes.levelCleared).toBe(false);
+    }
+    expect(getBrickAt(board, 0, 0)?.primed).toBe(true);
+    expect(getBrickAt(board, 0, 1)?.primed).toBe(true);
+    expect(getBrickAt(board, 0, 2)?.primed).toBe(true);
+
+    // 2nd hit shatters regardless of ball color (color 3 != 1 -> base 3,000)
+    const result = resolveBrickHit(board, 0, 1, 3);
     expect(result.kind).toBe('shatter');
     if (result.kind === 'shatter') {
       expect(result.shattered).toHaveLength(3);
@@ -146,7 +179,7 @@ describe('groups & flood fill', () => {
         count: 3,
         multiplier: 1,
         colorMatch: false,
-        points: 300,
+        points: 3000,
       });
       expect(result.strandedSwept).toHaveLength(0);
       expect(result.remainingBricks).toBe(4);
@@ -158,24 +191,25 @@ describe('groups & flood fill', () => {
     // Remaining isolated brick at (0,3) is now stranded/cracked (while row 2 remains live)
     expect(getBrickAt(board, 0, 3)?.cracked).toBe(true);
 
-    // Same-colored ball (color 1) shattering a color-1 group of 3 awards +50% bonus (450)!
+    // Same-colored ball (color 1) shattering a primed color-1 group of 3 awards +50% bonus (4,500)!
     const matchBoard = createBoard([[1, 1, 1]], 4);
+    expect(resolveBrickHit(matchBoard, 0, 0, 2).kind).toBe('prime');
     const matchRes = resolveBrickHit(matchBoard, 0, 0, 1);
     expect(matchRes.kind).toBe('shatter');
     if (matchRes.kind === 'shatter') {
       expect(matchRes.score).toMatchObject({
         count: 3,
         multiplier: 1,
-        basePoints: 300,
+        basePoints: 3000,
         colorMatch: true,
-        bonusPoints: 150,
-        points: 450,
+        bonusPoints: 1500,
+        points: 4500,
       });
     }
   });
 
-  it('shatters a group of 8 for 2800 points (3.5x multiplier) and records BFS distances', () => {
-    // 2x4 block of color 2 = 8 bricks
+  it('shatters a primed group of 8 for 28,000 points (3.5x multiplier) and records BFS distances', () => {
+    // 2x4 block of color 2 = 8 bricks (starts unprimed -> 1st hit primes -> 2nd hit shatters)
     const board = createBoard(
       [
         [2, 2, 2, 2],
@@ -183,8 +217,12 @@ describe('groups & flood fill', () => {
       ],
       4,
     );
-    const result = resolveBrickHit(board, 0, 0, 0);
+    expect(getBrickAt(board, 0, 0)?.primed).toBe(false);
+    const first = resolveBrickHit(board, 0, 0, 0);
+    expect(first.kind).toBe('prime');
+    expect(getBrickAt(board, 1, 3)?.primed).toBe(true);
 
+    const result = resolveBrickHit(board, 0, 0, 0);
     expect(result.kind).toBe('shatter');
     if (result.kind === 'shatter') {
       expect(result.shattered).toHaveLength(8);
@@ -192,7 +230,7 @@ describe('groups & flood fill', () => {
         count: 8,
         multiplier: 3.5,
         colorMatch: false,
-        points: 2800,
+        points: 28000,
       });
       expect(result.levelCleared).toBe(true);
       expect(result.distances.get(result.struck.id)).toBe(0);
@@ -256,28 +294,30 @@ describe('same-color hits and priming', () => {
     expect(getBrickAt(board, 0, 2)?.primed).toBe(true);
   });
 
-  it('merging into a group of >= MIN_GROUP primes it without shattering, then next hit shatters it', () => {
-    // [0, 1, 1] -> hit (0,0) with color 1 -> merges into [1, 1, 1] (primed, NOT shattered!)
-    const board = createBoard([[0, 1, 1]], 4);
+  it('merging into an unprimed group of >= MIN_GROUP primes the entire merged group without shattering', () => {
+    // [0, 1, 1, 1] -> the three 1s start unprimed; changing (0,0) to color 1 merges & primes all 4!
+    const board = createBoard([[0, 1, 1, 1]], 4);
     expect(getBrickAt(board, 0, 0)?.primed).toBe(false);
     expect(getBrickAt(board, 0, 1)?.primed).toBe(false);
+    expect(getBrickAt(board, 0, 2)?.primed).toBe(false);
+    expect(getBrickAt(board, 0, 3)?.primed).toBe(false);
 
     const mergeHit = resolveBrickHit(board, 0, 0, 1);
     expect(mergeHit.kind).toBe('recolor');
-    expect(board.bricks.size).toBe(3);
+    expect(board.bricks.size).toBe(4);
     if (mergeHit.kind === 'recolor') {
-      expect(mergeHit.newlyPrimed).toHaveLength(3);
+      expect(mergeHit.newlyPrimed).toHaveLength(4);
     }
-    expect(getBrickAt(board, 0, 0)?.primed).toBe(true);
-    expect(getBrickAt(board, 0, 1)?.primed).toBe(true);
-    expect(getBrickAt(board, 0, 2)?.primed).toBe(true);
+    for (let c = 0; c < 4; c++) {
+      expect(getBrickAt(board, 0, c)?.primed).toBe(true);
+    }
 
-    // Next hit on ANY brick in the primed group shatters it, even with a mismatched ball color (3)
-    const shatterHit = resolveBrickHit(board, 0, 2, 3);
+    // Next hit on ANY brick in the primed group shatters all 4 for 6,000 pts!
+    const shatterHit = resolveBrickHit(board, 0, 3, 3);
     expect(shatterHit.kind).toBe('shatter');
     if (shatterHit.kind === 'shatter') {
-      expect(shatterHit.shattered).toHaveLength(3);
-      expect(shatterHit.score.points).toBe(300);
+      expect(shatterHit.shattered).toHaveLength(4);
+      expect(shatterHit.score.points).toBe(6000);
       expect(shatterHit.levelCleared).toBe(true);
     }
     expect(board.bricks.size).toBe(0);
@@ -286,9 +326,6 @@ describe('same-color hits and priming', () => {
 
 describe('stranded / cracked bricks', () => {
   it('marks any-color connected clusters smaller than MIN_GROUP as cracked', () => {
-    // Cluster A (size 1): (0,0)
-    // Cluster B (size 2, mixed colors): (0,2), (0,3)
-    // Cluster C (size 3, mixed colors): (2,0), (2,1), (2,2) -> NOT stranded
     const board = createBoard(
       [
         [0, null, 1, 2],
@@ -309,7 +346,7 @@ describe('stranded / cracked bricks', () => {
     expect(getBrickAt(board, 2, 2)?.cracked).toBe(false);
   });
 
-  it('breaks each cracked brick in 1 hit for 100 points while live bricks remain', () => {
+  it('breaks each cracked brick in 1 hit for 1,000 base points while live bricks remain', () => {
     // 2-brick stranded island [0, 0] plus a live 3-brick cluster [1, 2, 3] elsewhere
     const board = createBoard(
       [
@@ -325,7 +362,7 @@ describe('stranded / cracked bricks', () => {
     const hit1 = resolveBrickHit(board, 0, 0, 2);
     expect(hit1.kind).toBe('cracked');
     if (hit1.kind === 'cracked') {
-      expect(hit1.points).toBe(100);
+      expect(hit1.points).toBe(1000);
       expect(hit1.strandedSwept).toHaveLength(0);
       expect(hit1.strandedPenalty).toBe(0);
       expect(hit1.remainingBricks).toBe(4);
@@ -335,7 +372,7 @@ describe('stranded / cracked bricks', () => {
     const hit2 = resolveBrickHit(board, 0, 1, 0);
     expect(hit2.kind).toBe('cracked');
     if (hit2.kind === 'cracked') {
-      expect(hit2.points).toBe(100);
+      expect(hit2.points).toBe(1000);
       expect(hit2.strandedSwept).toHaveLength(0);
       expect(hit2.strandedPenalty).toBe(0);
       expect(hit2.remainingBricks).toBe(3);
@@ -344,7 +381,6 @@ describe('stranded / cracked bricks', () => {
   });
 
   it('marks newly orphaned bricks as cracked while other live clusters remain', () => {
-    // Shattering the three 0s strands [2] (size 1) and [1, 2] (size 2), while row 2 stays live
     const board = createBoard(
       [
         [2, 0, 0, 0, 1, 2],
@@ -357,6 +393,8 @@ describe('stranded / cracked bricks', () => {
     expect(getBrickAt(board, 0, 4)?.cracked).toBe(false);
     expect(getBrickAt(board, 0, 5)?.cracked).toBe(false);
 
+    // First hit primes the three 0s, second hit shatters them
+    expect(resolveBrickHit(board, 0, 2, 3).kind).toBe('prime');
     const res = resolveBrickHit(board, 0, 2, 3);
     expect(res.kind).toBe('shatter');
     if (res.kind === 'shatter') {
@@ -369,30 +407,34 @@ describe('stranded / cracked bricks', () => {
     expect(getBrickAt(board, 0, 5)?.cracked).toBe(true);
   });
 
-  it('auto-shatters all remaining bricks and deducts 500 pts each when ONLY cracked stranded blocks remain', () => {
-    // [2, 0, 0, 0, 1, 2] -> shattering the three 0s leaves ONLY 3 cracked stranded bricks!
+  it('auto-shatters all remaining bricks and deducts 5,000 pts each when ONLY cracked stranded blocks remain', () => {
+    // [2, 0, 0, 0, 1, 2] -> priming then shattering the three 0s leaves ONLY 3 cracked stranded bricks!
     const board = createBoard([[2, 0, 0, 0, 1, 2]], 4);
-    const session = createGameSession(board, () => 0.1, [3, 1, 2], {
+    const session = createGameSession(board, () => 0.1, [3, 3, 2], {
       lives: 2,
-      runScore: 2_500,
-      levelScore: 400,
+      runScore: 25_000,
+      levelScore: 4_000,
     });
 
-    // Shattering three 0s with color-3 ball yields +300, then sweeps 3 stranded bricks for -1500
+    // Hit 1 primes the three 0s; paddle bounce resets combo back to 1x
+    expect(applyBrickHit(session, 0, 2).result.kind).toBe('prime');
+    applyPaddleHit(session, () => 0.1);
+    expect(session.hitMultiplier).toBe(1);
+
+    // Hit 2 shatters three 0s with color-3 ball for +3,000, then sweeps 3 stranded bricks for -15,000
     const { result, bonusBallsAwarded } = applyBrickHit(session, 0, 2);
     expect(result.kind).toBe('shatter');
     if (result.kind === 'shatter') {
-      expect(result.score.points).toBe(300);
+      expect(result.score.points).toBe(3000);
       expect(result.strandedSwept).toHaveLength(3);
-      expect(result.strandedPenalty).toBe(1500);
+      expect(result.strandedPenalty).toBe(15000);
       expect(result.remainingBricks).toBe(0);
       expect(result.levelCleared).toBe(true);
     }
-    // runScore: 2500 + 300 - 1500 = 1300; level score clamped at 0 (400 + 300 - 1500 -> 0)
-    expect(session.runScore).toBe(1300);
+    // runScore: 25,000 + 3,000 - 15,000 = 13,000; level score clamped at 0 (4,000 + 3,000 - 15,000 -> 0)
+    expect(session.runScore).toBe(13000);
     expect(session.score).toBe(0);
     expect(session.status).toBe('won');
-    // Level still clears and awards +1 free ball (2 -> 3)
     expect(bonusBallsAwarded).toBe(1);
     expect(session.lives).toBe(3);
 
@@ -401,7 +443,7 @@ describe('stranded / cracked bricks', () => {
   });
 });
 
-describe('color queue & game session', () => {
+describe('color queue, combo multiplier & game session', () => {
   it('cycles ball color from queue on paddle hit and always previews next 2 colors', () => {
     const queue = createColorQueue(4, 2, () => 0.5, [0, 1, 2]);
     expect(queue.currentColor).toBe(0);
@@ -415,6 +457,49 @@ describe('color queue & game session', () => {
     const step2 = advanceColorQueue(step1.state, () => 0, 0);
     expect(step2.newColor).toBe(2);
     expect(peekUpcomingColors(step2.state)).toEqual([3, 0]);
+  });
+
+  it('increments multiplier by 1 on every brick hit and resets on paddle hit or ball loss', () => {
+    const board = createBoard(
+      [
+        [1, 1, 1, null, 2, 2, 2],
+        [null, null, null, null, 0, 3, 0],
+      ],
+      4,
+    );
+    const session = createGameSession(board, () => 0.1, [0, 3, 1]);
+    expect(session.hitMultiplier).toBe(1);
+
+    // Hit 1: prime the three 1s -> uses 1x, bumps to 2x
+    const h1 = applyBrickHit(session, 0, 0);
+    expect(h1.result.kind).toBe('prime');
+    expect(h1.hitMultiplierUsed).toBe(1);
+    expect(h1.nextHitMultiplier).toBe(2);
+    expect(session.hitMultiplier).toBe(2);
+
+    // Hit 2: shatter the three 1s -> uses 2x (3,000 * 2 = 6,000), bumps to 3x
+    const h2 = applyBrickHit(session, 0, 0);
+    expect(h2.result.kind).toBe('shatter');
+    if (h2.result.kind === 'shatter') {
+      expect(h2.result.score.hitMultiplier).toBe(2);
+      expect(h2.result.score.points).toBe(6000);
+    }
+    expect(session.hitMultiplier).toBe(3);
+
+    // Hit 3: recolor a single brick -> uses 3x, bumps to 4x
+    const h3 = applyBrickHit(session, 1, 4);
+    expect(h3.result.kind).toBe('recolor');
+    expect(session.hitMultiplier).toBe(4);
+
+    // Paddle hit resets multiplier back to 1
+    applyPaddleHit(session, () => 0.5);
+    expect(session.hitMultiplier).toBe(1);
+
+    // Build up multiplier again, then lose ball -> resets back to 1
+    applyBrickHit(session, 0, 4); // primes three 2s -> 2x
+    expect(session.hitMultiplier).toBe(2);
+    applyBallLost(session);
+    expect(session.hitMultiplier).toBe(1);
   });
 
   it('tracks 3 lives, paddle color shifts, scoring, win, and game over', () => {
@@ -433,10 +518,11 @@ describe('color queue & game session', () => {
     expect(applyBallLost(session)).toEqual({ livesRemaining: 2, gameOver: false });
     expect(applyBallLost(session)).toEqual({ livesRemaining: 1, gameOver: false });
 
-    // Clear remaining primed group -> win!
+    // Hit 1 primes the group (combo 1 -> 2), Hit 2 shatters at 2x (3,000 * 2 = 6,000) -> win!
+    expect(applyBrickHit(session, 0, 0).result.kind).toBe('prime');
     const { result: hit } = applyBrickHit(session, 0, 0);
     expect(hit.kind).toBe('shatter');
-    expect(session.score).toBe(300);
+    expect(session.score).toBe(6000);
     expect(session.status).toBe('won');
 
     // Losing last life in a fresh session triggers game over
@@ -463,28 +549,33 @@ describe('color queue & game session', () => {
     applyBallLost(session1);
     expect(session1.lives).toBe(1);
 
-    // Mid-level shatter (even crossing 50,000 points) does NOT award a free ball anymore
-    session1.runScore = 49_900;
+    // Mid-level prime + shatter does NOT award a free ball
+    session1.runScore = 499_000;
+    expect(applyBrickHit(session1, 0, 0).result.kind).toBe('prime');
     const midHit = applyBrickHit(session1, 0, 0);
+    expect(midHit.result.kind).toBe('shatter');
     expect(midHit.result.levelCleared).toBe(false);
     expect(midHit.bonusBallsAwarded).toBe(0);
     expect(session1.lives).toBe(1);
 
-    // Clearing the rest of level 1 awards +1 free ball (1 -> 2)
+    // Prime + shatter rest of level 1 awards +1 free ball (1 -> 2)
+    expect(applyBrickHit(session1, 1, 0).result.kind).toBe('prime');
     const clear1 = applyBrickHit(session1, 1, 0);
     expect(clear1.result.levelCleared).toBe(true);
     expect(clear1.bonusBallsAwarded).toBe(1);
     expect(session1.lives).toBe(2);
 
-    // Carry over to level 2: updated balls (2) and runScore persist!
+    // Carry over to level 2: updated balls (2) and runScore persist, hitMultiplier resets to 1
     const carryover1 = extractSessionCarryover(session1, false);
     const board2 = createBoard([[2, 2, 2]], 4);
     const session2 = createGameSession(board2, () => 0.2, [0, 1, 3], carryover1);
     expect(session2.lives).toBe(2);
     expect(session2.score).toBe(0);
+    expect(session2.hitMultiplier).toBe(1);
     expect(session2.runScore).toBe(session1.runScore);
 
     // Beating level 2 awards +1 free ball (2 -> 3)
+    expect(applyBrickHit(session2, 0, 0).result.kind).toBe('prime');
     const clear2 = applyBrickHit(session2, 0, 0);
     expect(clear2.bonusBallsAwarded).toBe(1);
     expect(session2.lives).toBe(3);
@@ -497,6 +588,7 @@ describe('color queue & game session', () => {
       [1, 2, 3],
       extractSessionCarryover(session2, false),
     );
+    expect(applyBrickHit(session3, 0, 0).result.kind).toBe('prime');
     const clear3 = applyBrickHit(session3, 0, 0);
     expect(clear3.result.levelCleared).toBe(true);
     expect(clear3.bonusBallsAwarded).toBe(0);

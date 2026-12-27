@@ -10,7 +10,12 @@ import {
   TOTAL_CAMPAIGN_LEVELS,
 } from '../levels/levelRoster.ts';
 import type { UserSettings } from '../platform/settings.ts';
-import { loadCampaignLeaderboard, loadProgress } from '../platform/storage.ts';
+import {
+  loadCampaignLeaderboard,
+  loadEndlessLeaderboard,
+  loadProgress,
+  resetLeaderboards,
+} from '../platform/storage.ts';
 import { FireworksOverlay } from './fireworksOverlay.ts';
 import { MenuNavigator } from './menuNavigator.ts';
 
@@ -94,6 +99,8 @@ export class ScreenManager {
   private pwaInstallReady = false;
   private slowMoButtonHeld = false;
   private fireworks: FireworksOverlay | null = null;
+  private leaderboardTab: 'campaign' | 'endless' = 'campaign';
+  private confirmResetLeaderboards = false;
 
   private readonly overlayLayer: HTMLDivElement;
   private readonly hudSlowBtn: HTMLButtonElement;
@@ -269,7 +276,11 @@ export class ScreenManager {
     this.renderCurrentScreen();
   }
 
-  showLeaderboard(): void {
+  showLeaderboard(tab?: 'campaign' | 'endless'): void {
+    if (tab) {
+      this.leaderboardTab = tab;
+    }
+    this.confirmResetLeaderboards = false;
     this.screen = 'leaderboard';
     this.setPlayingHudVisible(false);
     this.renderCurrentScreen();
@@ -308,6 +319,9 @@ export class ScreenManager {
 
   private renderCurrentScreen(): void {
     this.stopFireworks();
+    if (this.screen !== 'leaderboard') {
+      this.confirmResetLeaderboards = false;
+    }
     this.lastTransitionAt = performance.now();
     this.overlayLayer.hidden = false;
     this.overlayLayer.innerHTML = '';
@@ -355,6 +369,7 @@ export class ScreenManager {
     entries: readonly LeaderboardEntry[],
     highlightEntryId: string | null = null,
     compact: boolean = false,
+    mode: 'campaign' | 'endless' = 'campaign',
   ): HTMLDivElement {
     const wrap = document.createElement('div');
     wrap.className = compact ? 'pb-lb-list is-compact' : 'pb-lb-list';
@@ -375,10 +390,18 @@ export class ScreenManager {
         .join(' ');
 
       if (entry) {
-        const stageText = entry.completed
-          ? '★ ALL 10'
-          : `LVL ${entry.levelReached}`;
-        const stageClass = entry.completed ? 'pb-lb-stage is-cleared' : 'pb-lb-stage';
+        const stageText =
+          mode === 'endless'
+            ? `WAVE ${entry.levelReached}`
+            : entry.completed
+              ? '★ ALL 10'
+              : `LVL ${entry.levelReached}`;
+        const stageClass =
+          mode === 'endless'
+            ? 'pb-lb-stage is-endless-wave'
+            : entry.completed
+              ? 'pb-lb-stage is-cleared'
+              : 'pb-lb-stage';
         const youTag = isCurrent ? '<span class="pb-lb-you">NEW</span>' : '';
         row.innerHTML = `
           <span class="pb-lb-rank">#${rank}</span>
@@ -426,17 +449,26 @@ export class ScreenManager {
 
     const tagline = document.createElement('p');
     tagline.className = 'pb-title-tagline';
-    tagline.textContent = 'Recolor glass · Prime matching groups · Match ball color for +50% bonus';
+    tagline.textContent =
+      'Prime matching groups · Chain hits for ×N combo · Match ball color for +50%';
 
     const topCampaign = progress.campaignLeaderboard[0]?.score ?? 0;
+    const topEndless = Math.max(
+      progress.endlessBestScore,
+      progress.endlessLeaderboard[0]?.score ?? 0,
+    );
     const bestPill = document.createElement('div');
     bestPill.className = 'pb-best-pill';
     bestPill.textContent =
-      topCampaign > 0
-        ? `CAMPAIGN #1 · ${topCampaign.toLocaleString()}`
-        : progress.bestOverallScore > 0
-          ? `HIGH SCORE · ${progress.bestOverallScore.toLocaleString()}`
-          : '10-LEVEL CAMPAIGN + ENDLESS MODE';
+      topCampaign > 0 && topEndless > 0
+        ? `CAMPAIGN #1 · ${topCampaign.toLocaleString()}  |  ENDLESS #1 · ${topEndless.toLocaleString()}`
+        : topCampaign > 0
+          ? `CAMPAIGN #1 · ${topCampaign.toLocaleString()}`
+          : topEndless > 0
+            ? `ENDLESS #1 · ${topEndless.toLocaleString()}`
+            : progress.bestOverallScore > 0
+              ? `HIGH SCORE · ${progress.bestOverallScore.toLocaleString()}`
+              : '10-LEVEL CAMPAIGN + ENDLESS MODE';
 
     const actions = document.createElement('div');
     actions.className = 'pb-menu-actions';
@@ -489,7 +521,7 @@ export class ScreenManager {
     const levelsBtn = this.makeButton('Level Select', 'pb-btn', () => {
       this.showLevelSelect();
     });
-    const leaderboardBtn = this.makeButton('Leaderboard', 'pb-btn', () => {
+    const leaderboardBtn = this.makeButton('Leaderboards', 'pb-btn', () => {
       this.showLeaderboard();
     });
     const settingsBtn = this.makeButton('Settings', 'pb-btn', () => {
@@ -511,7 +543,17 @@ export class ScreenManager {
   }
 
   private renderLeaderboard(): void {
-    const entries = loadCampaignLeaderboard();
+    const progress = loadProgress();
+    const campaignEntries = progress.campaignLeaderboard;
+    const endlessEntries = progress.endlessLeaderboard;
+    const isEndlessTab = this.leaderboardTab === 'endless';
+    const activeEntries = isEndlessTab ? endlessEntries : campaignEntries;
+    const hasAnyScores =
+      campaignEntries.length > 0 ||
+      endlessEntries.length > 0 ||
+      progress.endlessBestScore > 0 ||
+      progress.bestOverallScore > 0;
+
     const card = document.createElement('div');
     card.className = 'pb-screen-card pb-leaderboard-card';
 
@@ -520,33 +562,115 @@ export class ScreenManager {
 
     const title = document.createElement('h2');
     title.className = 'pb-modal-title';
-    title.textContent = 'TOP 5 LEADERBOARD';
+    title.textContent = 'TOP 5 LEADERBOARDS';
 
     const backBtn = this.makeButton('Back', 'pb-btn-close', () => {
       this.showTitle();
     });
     header.append(title, backBtn);
 
+    const tabs = document.createElement('div');
+    tabs.className = 'pb-lb-tabs';
+    tabs.setAttribute('role', 'tablist');
+
+    const campaignTabBtn = this.makeButton(
+      `Campaign (${campaignEntries.length})`,
+      `pb-lb-tab ${!isEndlessTab ? 'is-active' : ''}`,
+      () => {
+        if (this.leaderboardTab !== 'campaign' || this.confirmResetLeaderboards) {
+          this.leaderboardTab = 'campaign';
+          this.confirmResetLeaderboards = false;
+          this.renderCurrentScreen();
+        }
+      },
+    );
+    campaignTabBtn.setAttribute('role', 'tab');
+    campaignTabBtn.setAttribute('aria-selected', String(!isEndlessTab));
+
+    const endlessTabBtn = this.makeButton(
+      `Endless (${endlessEntries.length})`,
+      `pb-lb-tab ${isEndlessTab ? 'is-active is-endless' : ''}`,
+      () => {
+        if (this.leaderboardTab !== 'endless' || this.confirmResetLeaderboards) {
+          this.leaderboardTab = 'endless';
+          this.confirmResetLeaderboards = false;
+          this.renderCurrentScreen();
+        }
+      },
+    );
+    endlessTabBtn.setAttribute('role', 'tab');
+    endlessTabBtn.setAttribute('aria-selected', String(isEndlessTab));
+
+    tabs.append(campaignTabBtn, endlessTabBtn);
+
     const sub = document.createElement('p');
     sub.className = 'pb-modal-sub';
-    sub.textContent =
-      entries.length > 0
-        ? 'Top 5 cumulative scores across the 10-level campaign'
-        : 'No campaign runs recorded yet — play Campaign to claim #1!';
+    if (isEndlessTab) {
+      sub.textContent =
+        activeEntries.length > 0
+          ? 'Top 5 scores across infinite Endless Mode waves'
+          : 'No Endless runs recorded yet — play Endless Mode to claim #1!';
+    } else {
+      sub.textContent =
+        activeEntries.length > 0
+          ? 'Top 5 cumulative scores across the 10-level campaign'
+          : 'No campaign runs recorded yet — play Campaign to claim #1!';
+    }
 
-    const list = this.createLeaderboardList(entries, null, false);
-
-    const actions = document.createElement('div');
-    actions.className = 'pb-menu-actions';
-    actions.append(
-      this.makeButton('Play Campaign', 'pb-btn pb-btn-primary', () => {
-        this.callbacks.onStartLevel(1, false);
-      }),
+    const list = this.createLeaderboardList(
+      activeEntries,
+      null,
+      false,
+      this.leaderboardTab,
     );
 
-    card.append(header, sub, list, actions, this.createPromptFooter());
+    const actions = document.createElement('div');
+    actions.className = 'pb-menu-actions pb-lb-actions';
+
+    const playBtn = isEndlessTab
+      ? this.makeButton('Play Endless Mode', 'pb-btn pb-btn-primary', () => {
+          this.callbacks.onStartEndless();
+        })
+      : this.makeButton('Play Campaign', 'pb-btn pb-btn-primary', () => {
+          this.callbacks.onStartLevel(1, false);
+        });
+
+    const resetBtn = this.makeButton(
+      !hasAnyScores
+        ? 'Leaderboards Empty'
+        : this.confirmResetLeaderboards
+          ? 'Confirm Reset All?'
+          : 'Reset Leaderboards',
+      !hasAnyScores
+        ? 'pb-btn pb-btn-danger is-disabled'
+        : this.confirmResetLeaderboards
+          ? 'pb-btn pb-btn-danger is-confirming'
+          : 'pb-btn pb-btn-danger',
+      () => {
+        if (!hasAnyScores) return;
+        if (!this.confirmResetLeaderboards) {
+          this.confirmResetLeaderboards = true;
+          this.renderCurrentScreen();
+          return;
+        }
+        resetLeaderboards('all');
+        this.confirmResetLeaderboards = false;
+        this.renderCurrentScreen();
+      },
+    );
+    if (!hasAnyScores) {
+      resetBtn.disabled = true;
+      resetBtn.removeAttribute('data-focusable');
+    }
+
+    actions.append(playBtn, resetBtn);
+
+    card.append(header, tabs, sub, list, actions, this.createPromptFooter());
     this.overlayLayer.appendChild(card);
-    this.navigator.setContainer(card, '.pb-btn-primary');
+    this.navigator.setContainer(
+      card,
+      this.confirmResetLeaderboards ? '.pb-btn-danger' : '.pb-btn-primary',
+    );
   }
 
   private renderLevelSelect(): void {
@@ -711,10 +835,11 @@ export class ScreenManager {
 
     const isCampaignLoss = !res.isEndless && !res.won;
     const isCampaignWin = !res.isEndless && res.won;
+    const showInlineLeaderboard = isCampaignLoss || res.isEndless;
     const runTotal = Math.max(res.score, res.runScore ?? res.score);
 
     const card = document.createElement('div');
-    card.className = isCampaignLoss
+    card.className = showInlineLeaderboard
       ? 'pb-screen-card pb-compact-card pb-results-with-lb'
       : 'pb-screen-card pb-compact-card';
 
@@ -747,14 +872,17 @@ export class ScreenManager {
           : `MAX BALLS · ${res.livesRemaining}/${TUNING.rules.maxLives}`;
         return pill;
       }
-      if (isCampaignLoss && res.leaderboardRank !== null && res.leaderboardRank !== undefined) {
+      if (showInlineLeaderboard && res.leaderboardRank !== null && res.leaderboardRank !== undefined) {
         const pill = document.createElement('div');
         pill.className =
           res.leaderboardRank === 1
             ? 'pb-bonus-ball-pill is-gold'
             : 'pb-bonus-ball-pill';
-        pill.textContent =
-          res.leaderboardRank === 1
+        pill.textContent = res.isEndless
+          ? res.leaderboardRank === 1
+            ? '★ NEW #1 ENDLESS HIGH SCORE!'
+            : `TOP 5 ENDLESS · RANK #${res.leaderboardRank}`
+          : res.leaderboardRank === 1
             ? '★ NEW #1 CAMPAIGN HIGH SCORE!'
             : `TOP 5 LEADERBOARD · RANK #${res.leaderboardRank}`;
         return pill;
@@ -793,7 +921,7 @@ export class ScreenManager {
           <span class="pb-stat-value">${res.score.toLocaleString()}</span>
         </div>
         <div class="pb-stat-box">
-          <span class="pb-stat-label">${res.isNewBest ? 'NEW BEST!' : 'ENDLESS BEST'}</span>
+          <span class="pb-stat-label">${res.isNewBest ? 'NEW #1 BEST!' : 'ENDLESS #1'}</span>
           <span class="pb-stat-value ${res.isNewBest ? 'is-accent' : ''}">${res.levelBest.toLocaleString()}</span>
         </div>
       `;
@@ -835,18 +963,21 @@ export class ScreenManager {
       }),
     );
 
-    if (isCampaignLoss) {
+    if (showInlineLeaderboard) {
       const lbSection = document.createElement('div');
       lbSection.className = 'pb-lb-section';
       const lbHeading = document.createElement('div');
       lbHeading.className = 'pb-lb-heading';
-      lbHeading.textContent = 'TOP 5 CAMPAIGN SCORES';
+      lbHeading.textContent = res.isEndless
+        ? 'TOP 5 ENDLESS SCORES'
+        : 'TOP 5 CAMPAIGN SCORES';
       lbSection.append(
         lbHeading,
         this.createLeaderboardList(
-          loadCampaignLeaderboard(),
+          res.isEndless ? loadEndlessLeaderboard() : loadCampaignLeaderboard(),
           res.leaderboardEntryId ?? null,
           true,
+          res.isEndless ? 'endless' : 'campaign',
         ),
       );
 

@@ -48,11 +48,11 @@ export const TUNING = {
   },
 
   scoring: {
-    baseBrickPoints: 100,
+    baseBrickPoints: 1000,
     extraBrickMultiplierStep: 0.5,
     colorMatchShatterBonusMultiplier: 1.5,
-    crackedBrickPoints: 100,
-    strandedSweepPenaltyPoints: 500,
+    crackedBrickPoints: 1000,
+    strandedSweepPenaltyPoints: 5000,
   },
 
   endless: {
