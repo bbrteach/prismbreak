@@ -1,0 +1,24 @@
+{
+  "name": "prismbreak",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Prismbreak — luminous glass brick-buster where hits recolor bricks and matching groups shatter.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 8080",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 8080",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "phaser": "^3.88.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^3.0.5"
+  }
+}
