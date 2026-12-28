@@ -41,6 +41,8 @@ export const TUNING = {
     startingLives: 3,
     maxLives: 3,
     levelClearBonusBalls: 1,
+    campaignBonusBallEveryLevels: 3,
+    endlessBonusBallScoreStep: 1_000_000,
     leaderboardSize: 5,
     queuePreviewCount: 2,
     initialColorCount: 4,

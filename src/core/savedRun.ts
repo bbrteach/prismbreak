@@ -1,5 +1,6 @@
 import { TUNING } from '../config/tuning.ts';
 import { createBoard, getBrickAt, refreshBoardStates } from './board.ts';
+import { computeNextEndlessBonusScore } from './rules.ts';
 import type { BoardState, ColorIndex, ColorQueueState } from './types.ts';
 
 export type SavedRunMode = 'campaign' | 'endless';
@@ -27,6 +28,8 @@ export interface SavedRunSnapshot {
   readonly lives: number;
   readonly score: number;
   readonly runScore: number;
+  readonly levelsClearedInRun?: number;
+  readonly nextEndlessBonusBallScore?: number;
   readonly slowMoRemainingSec: number;
   readonly ballSpeed: number;
   readonly elapsedSec: number;
@@ -190,6 +193,22 @@ export function sanitizeSavedRunSnapshot(
       ? Math.max(score, Math.floor(rec.runScore))
       : score;
 
+  const levelsClearedInRun =
+    typeof rec.levelsClearedInRun === 'number' && Number.isFinite(rec.levelsClearedInRun)
+      ? Math.max(0, Math.floor(rec.levelsClearedInRun))
+      : rec.mode === 'campaign'
+        ? Math.max(0, levelId - 1)
+        : 0;
+
+  const nextEndlessBonusBallScore =
+    typeof rec.nextEndlessBonusBallScore === 'number' &&
+    Number.isFinite(rec.nextEndlessBonusBallScore)
+      ? Math.max(
+          TUNING.rules.endlessBonusBallScoreStep,
+          Math.floor(rec.nextEndlessBonusBallScore),
+        )
+      : computeNextEndlessBonusScore(runScore);
+
   const slowMoRemainingSec =
     typeof rec.slowMoRemainingSec === 'number' && Number.isFinite(rec.slowMoRemainingSec)
       ? Math.max(0, Math.min(TUNING.slowMo.maxSeconds, rec.slowMoRemainingSec))
@@ -227,6 +246,8 @@ export function sanitizeSavedRunSnapshot(
     lives: Math.min(TUNING.rules.maxLives, lives),
     score,
     runScore,
+    levelsClearedInRun,
+    nextEndlessBonusBallScore,
     slowMoRemainingSec,
     ballSpeed,
     elapsedSec,

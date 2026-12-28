@@ -414,6 +414,7 @@ describe('stranded / cracked bricks', () => {
       lives: 2,
       runScore: 25_000,
       levelScore: 4_000,
+      levelsClearedInRun: 2, // clearing this 3rd level earns +1 free ball
     });
 
     // Hit 1 primes the three 0s; paddle bounce resets combo back to 1x
@@ -534,7 +535,76 @@ describe('color queue, combo multiplier & game session', () => {
     expect(session2.status).toBe('lost');
   });
 
-  it('persists balls across levels and awards +1 free ball per level cleared (max 3)', () => {
+  it('in Campaign, awards +1 free ball every 3 levels cleared (never exceeding 3 balls)', () => {
+    // Helper to create & clear one campaign level carrying over state
+    let carryover = undefined as ReturnType<typeof extractSessionCarryover> | undefined;
+    const clearOneCampaignLevel = (dropLivesTo1First = false, jumpScore = 0) => {
+      const board = createBoard(
+        [
+          [1, 1, 1],
+          [2, 2, 2],
+        ],
+        4,
+      );
+      const session = createGameSession(board, () => 0.1, [0, 2, 3], carryover, 'campaign');
+      if (dropLivesTo1First) {
+        applyBallLost(session);
+        applyBallLost(session);
+      }
+      if (jumpScore > 0) {
+        session.runScore = jumpScore;
+      }
+      // Mid-level shatter should NEVER award a free ball in campaign (even crossing 1M pts!)
+      applyBrickHit(session, 0, 0);
+      const mid = applyBrickHit(session, 0, 0);
+      expect(mid.bonusBallsAwarded).toBe(0);
+
+      // Clear remaining bricks
+      applyBrickHit(session, 1, 0);
+      const clear = applyBrickHit(session, 1, 0);
+      expect(clear.result.levelCleared).toBe(true);
+      carryover = extractSessionCarryover(session, false);
+      return { session, bonusBallsAwarded: clear.bonusBallsAwarded };
+    };
+
+    // Level 1 (down to 1 ball, score > 1M): no free ball yet
+    const l1 = clearOneCampaignLevel(true, 999_000);
+    expect(l1.bonusBallsAwarded).toBe(0);
+    expect(l1.session.lives).toBe(1);
+    expect(l1.session.levelsClearedInRun).toBe(1);
+
+    // Level 2: still no free ball
+    const l2 = clearOneCampaignLevel();
+    expect(l2.bonusBallsAwarded).toBe(0);
+    expect(l2.session.lives).toBe(1);
+    expect(l2.session.levelsClearedInRun).toBe(2);
+
+    // Level 3: awards +1 free ball (1 -> 2)!
+    const l3 = clearOneCampaignLevel();
+    expect(l3.bonusBallsAwarded).toBe(1);
+    expect(l3.session.lives).toBe(2);
+    expect(l3.session.levelsClearedInRun).toBe(3);
+
+    // Levels 4 & 5: no free ball
+    expect(clearOneCampaignLevel().bonusBallsAwarded).toBe(0);
+    expect(clearOneCampaignLevel().bonusBallsAwarded).toBe(0);
+
+    // Level 6: awards +1 free ball (2 -> 3)!
+    const l6 = clearOneCampaignLevel();
+    expect(l6.bonusBallsAwarded).toBe(1);
+    expect(l6.session.lives).toBe(3);
+    expect(l6.session.levelsClearedInRun).toBe(6);
+
+    // Levels 7, 8, 9 while already at 3 balls -> NEVER exceeds 3 balls!
+    clearOneCampaignLevel();
+    clearOneCampaignLevel();
+    const l9 = clearOneCampaignLevel();
+    expect(l9.bonusBallsAwarded).toBe(0);
+    expect(l9.session.lives).toBe(3);
+    expect(l9.session.levelsClearedInRun).toBe(9);
+  });
+
+  it('in Endless, awards +1 free ball every 1,000,000 points (max 3) and NOT on wave clear', () => {
     const board1 = createBoard(
       [
         [1, 1, 1],
@@ -542,56 +612,72 @@ describe('color queue, combo multiplier & game session', () => {
       ],
       4,
     );
-    const session1 = createGameSession(board1, () => 0.1, [0, 2, 3]);
+    const session = createGameSession(board1, () => 0.1, [0, 3, 2], undefined, 'endless');
+    expect(session.mode).toBe('endless');
+    expect(session.nextEndlessBonusBallScore).toBe(1_000_000);
 
-    // Player loses 2 balls on level 1 (1 ball left)
-    applyBallLost(session1);
-    applyBallLost(session1);
-    expect(session1.lives).toBe(1);
+    // Lose 2 balls -> 1 ball left
+    applyBallLost(session);
+    applyBallLost(session);
+    expect(session.lives).toBe(1);
 
-    // Mid-level prime + shatter does NOT award a free ball
-    session1.runScore = 499_000;
-    expect(applyBrickHit(session1, 0, 0).result.kind).toBe('prime');
-    const midHit = applyBrickHit(session1, 0, 0);
-    expect(midHit.result.kind).toBe('shatter');
-    expect(midHit.result.levelCleared).toBe(false);
-    expect(midHit.bonusBallsAwarded).toBe(0);
-    expect(session1.lives).toBe(1);
+    // Clearing a wave below 1,000,000 does NOT award a free ball
+    applyBrickHit(session, 0, 0);
+    applyBrickHit(session, 0, 0);
+    applyBrickHit(session, 1, 0);
+    const wave1Clear = applyBrickHit(session, 1, 0);
+    expect(wave1Clear.result.levelCleared).toBe(true);
+    expect(wave1Clear.bonusBallsAwarded).toBe(0);
+    expect(session.lives).toBe(1);
 
-    // Prime + shatter rest of level 1 awards +1 free ball (1 -> 2)
-    expect(applyBrickHit(session1, 1, 0).result.kind).toBe('prime');
-    const clear1 = applyBrickHit(session1, 1, 0);
-    expect(clear1.result.levelCleared).toBe(true);
-    expect(clear1.bonusBallsAwarded).toBe(1);
-    expect(session1.lives).toBe(2);
-
-    // Carry over to level 2: updated balls (2) and runScore persist, hitMultiplier resets to 1
-    const carryover1 = extractSessionCarryover(session1, false);
-    const board2 = createBoard([[2, 2, 2]], 4);
-    const session2 = createGameSession(board2, () => 0.2, [0, 1, 3], carryover1);
-    expect(session2.lives).toBe(2);
-    expect(session2.score).toBe(0);
-    expect(session2.hitMultiplier).toBe(1);
-    expect(session2.runScore).toBe(session1.runScore);
-
-    // Beating level 2 awards +1 free ball (2 -> 3)
-    expect(applyBrickHit(session2, 0, 0).result.kind).toBe('prime');
-    const clear2 = applyBrickHit(session2, 0, 0);
-    expect(clear2.bonusBallsAwarded).toBe(1);
-    expect(session2.lives).toBe(3);
-
-    // Beating level 3 while already at 3 balls must NEVER exceed 3 balls!
-    const board3 = createBoard([[0, 0, 0]], 4);
-    const session3 = createGameSession(
-      board3,
-      () => 0.2,
-      [1, 2, 3],
-      extractSessionCarryover(session2, false),
+    // Carry over into Wave 2 near 1,000,000 points
+    const carryover = extractSessionCarryover(session, true);
+    const wave2 = createGameSession(
+      createBoard(
+        [
+          [1, 1, 1],
+          [2, 2, 2],
+        ],
+        4,
+      ),
+      () => 0.1,
+      [0, 3, 2],
+      carryover,
+      'endless',
     );
-    expect(applyBrickHit(session3, 0, 0).result.kind).toBe('prime');
-    const clear3 = applyBrickHit(session3, 0, 0);
-    expect(clear3.result.levelCleared).toBe(true);
-    expect(clear3.bonusBallsAwarded).toBe(0);
-    expect(session3.lives).toBe(3);
+    wave2.score = 998_000;
+    wave2.runScore = 998_000;
+
+    // Crossing 1,000,000 mid-wave immediately awards +1 free ball (1 -> 2) and advances threshold to 2,000,000
+    applyBrickHit(wave2, 0, 0); // prime -> combo 2x
+    const cross1M = applyBrickHit(wave2, 0, 0); // +6,000 -> 1,004,000
+    expect(cross1M.result.levelCleared).toBe(false);
+    expect(cross1M.bonusBallsAwarded).toBe(1);
+    expect(wave2.lives).toBe(2);
+    expect(wave2.nextEndlessBonusBallScore).toBe(2_000_000);
+
+    // Crossing 2,000,000 awards +1 free ball (2 -> 3), and crossing 3,000,000 stays capped at 3!
+    wave2.score = 1_999_000;
+    wave2.runScore = 1_999_000;
+    applyBrickHit(wave2, 1, 0); // prime
+    const cross2M = applyBrickHit(wave2, 1, 0);
+    expect(cross2M.bonusBallsAwarded).toBe(1);
+    expect(wave2.lives).toBe(3);
+    expect(wave2.nextEndlessBonusBallScore).toBe(3_000_000);
+
+    const wave3 = createGameSession(
+      createBoard([[0, 0, 0]], 4),
+      () => 0.1,
+      [1, 2, 3],
+      extractSessionCarryover(wave2, true),
+      'endless',
+    );
+    wave3.score = 2_999_000;
+    wave3.runScore = 2_999_000;
+    applyBrickHit(wave3, 0, 0); // prime
+    const cross3M = applyBrickHit(wave3, 0, 0);
+    expect(cross3M.bonusBallsAwarded).toBe(0);
+    expect(wave3.lives).toBe(3);
+    expect(wave3.nextEndlessBonusBallScore).toBe(4_000_000);
   });
 });

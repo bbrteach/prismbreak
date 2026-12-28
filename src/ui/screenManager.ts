@@ -42,6 +42,7 @@ export interface ResultsSummary {
   readonly isNewBest: boolean;
   readonly livesRemaining: number;
   readonly bonusBallAwarded?: boolean;
+  readonly levelsUntilNextBonusBall?: number;
   readonly campaignComplete?: boolean;
   readonly leaderboardRank?: number | null;
   readonly leaderboardEntryId?: string | null;
@@ -867,9 +868,14 @@ export class ScreenManager {
         pill.className = res.bonusBallAwarded
           ? 'pb-bonus-ball-pill'
           : 'pb-bonus-ball-pill is-max';
-        pill.textContent = res.bonusBallAwarded
-          ? `+1 FREE BALL EARNED · ${res.livesRemaining}/${TUNING.rules.maxLives} BALLS`
-          : `MAX BALLS · ${res.livesRemaining}/${TUNING.rules.maxLives}`;
+        if (res.bonusBallAwarded) {
+          pill.textContent = `+1 FREE BALL EARNED · ${res.livesRemaining}/${TUNING.rules.maxLives} BALLS`;
+        } else if (res.livesRemaining >= TUNING.rules.maxLives) {
+          pill.textContent = `MAX BALLS · ${res.livesRemaining}/${TUNING.rules.maxLives}`;
+        } else {
+          const left = res.levelsUntilNextBonusBall ?? TUNING.rules.campaignBonusBallEveryLevels;
+          pill.textContent = `${left} MORE ${left === 1 ? 'LEVEL' : 'LEVELS'} FOR FREE BALL · ${res.livesRemaining}/${TUNING.rules.maxLives} BALLS`;
+        }
         return pill;
       }
       if (showInlineLeaderboard && res.leaderboardRank !== null && res.leaderboardRank !== undefined) {

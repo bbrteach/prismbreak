@@ -142,12 +142,17 @@ export interface ColorQueueState {
 
 export type SessionStatus = 'serving' | 'playing' | 'won' | 'lost';
 
+export type GameMode = 'campaign' | 'endless';
+
 export interface GameSessionState {
+  mode: GameMode;
   board: BoardState;
   colorQueue: ColorQueueState;
   score: number; // score earned in current level (or current endless run)
-  runScore: number; // cumulative score across levels in the current campaign run
+  runScore: number; // cumulative score across levels in the current run
   hitMultiplier: number; // starts at 1, +1 per brick hit, resets on paddle hit or ball lost
+  levelsClearedInRun: number; // levels cleared in current campaign run (free ball every 3)
+  nextEndlessBonusBallScore: number; // next score milestone for +1 free ball in endless (every 1,000,000)
   lives: number;
   status: SessionStatus;
   elapsedSec: number;

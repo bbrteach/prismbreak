@@ -19,6 +19,7 @@ import {
   applyPaddleHit,
   createGameSession,
   extractSessionCarryover,
+  getCampaignLevelsUntilBonusBall,
   type SessionCarryover,
 } from '../core/rules.ts';
 import {
@@ -565,11 +566,20 @@ export class PlayScene extends Phaser.Scene {
     const restoredBoard =
       rebuildBoardFromSnapshot(snap) ?? createBoard(baseDef.grid, baseDef.colorCount);
 
-    this.session = createGameSession(restoredBoard, Math.random, baseDef.initialBallColors, {
-      lives: snap.lives,
-      runScore: snap.runScore,
-      levelScore: snap.score,
-    });
+    this.session = createGameSession(
+      restoredBoard,
+      Math.random,
+      baseDef.initialBallColors,
+      {
+        mode: isEndless ? 'endless' : 'campaign',
+        lives: snap.lives,
+        runScore: snap.runScore,
+        levelScore: snap.score,
+        levelsClearedInRun: snap.levelsClearedInRun,
+        nextEndlessBonusBallScore: snap.nextEndlessBonusBallScore,
+      },
+      isEndless ? 'endless' : 'campaign',
+    );
     if (snap.colorQueue) {
       this.session.colorQueue = {
         currentColor: snap.colorQueue.currentColor,
@@ -697,6 +707,8 @@ export class PlayScene extends Phaser.Scene {
       lives: this.session.lives,
       score: this.session.score,
       runScore: this.session.runScore,
+      levelsClearedInRun: this.session.levelsClearedInRun,
+      nextEndlessBonusBallScore: this.session.nextEndlessBonusBallScore,
       slowMoRemainingSec: this.playerSlowMo.remainingSec,
       ballSpeed: this.ball.speed,
       elapsedSec: this.session.elapsedSec,
@@ -729,6 +741,8 @@ export class PlayScene extends Phaser.Scene {
       lives: this.session.lives,
       score: 0,
       runScore: this.session.runScore,
+      levelsClearedInRun: this.session.levelsClearedInRun,
+      nextEndlessBonusBallScore: this.session.nextEndlessBonusBallScore,
       slowMoRemainingSec: this.playerSlowMo.remainingSec,
       ballSpeed: TUNING.physics.initialBallSpeed,
       elapsedSec: 0,
@@ -1027,6 +1041,7 @@ export class PlayScene extends Phaser.Scene {
       Math.random,
       level.initialBallColors,
       carryover ?? undefined,
+      endless ? 'endless' : 'campaign',
     );
     this.paddle = createInitialPaddle(this.layout.profile);
     this.ball = createBallOnPaddle(this.paddle, this.layout.profile);
@@ -1070,7 +1085,7 @@ export class PlayScene extends Phaser.Scene {
   }
 
   private advanceEndlessWave(): void {
-    // Persist remaining balls (including +1 free ball for clearing the wave, max 3) and cumulative score
+    // Persist remaining balls, cumulative score, and next 1,000,000-pt free ball threshold
     const earnedFreeBall = this.lastClearBonusBallAwarded;
     const carryover = extractSessionCarryover(this.session, true);
     const nextWave = this.endlessWave + 1;
@@ -1716,6 +1731,9 @@ export class PlayScene extends Phaser.Scene {
         : isNewLevelBest && this.session.score > 0,
       livesRemaining: this.session.lives,
       bonusBallAwarded: won && this.lastClearBonusBallAwarded,
+      levelsUntilNextBonusBall: won
+        ? getCampaignLevelsUntilBonusBall(this.session.levelsClearedInRun)
+        : undefined,
       campaignComplete,
       leaderboardRank,
       leaderboardEntryId,
@@ -1733,10 +1751,14 @@ export class PlayScene extends Phaser.Scene {
     const shardScale = this.qualityMonitor.getBudget().shardScale;
 
     if (bonusBallsAwarded > 0) {
-      this.lastClearBonusBallAwarded = true;
+      if (result.levelCleared) {
+        this.lastClearBonusBallAwarded = true;
+      }
       this.services.sound.playBonusBallFanfare();
-      this.waveBannerLabel = '+1 FREE BALL!';
-      this.waveBannerTimerSec = 2.6;
+      this.waveBannerLabel = this.isEndless
+        ? '+1 FREE BALL! · 1M MILESTONE'
+        : '+1 FREE BALL!';
+      this.waveBannerTimerSec = 2.8;
       this.updateCoachHint();
     }
 

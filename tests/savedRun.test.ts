@@ -85,6 +85,7 @@ describe('saved run snapshots (save & continue)', () => {
     );
     expect(betweenLevels).not.toBeNull();
     expect(betweenLevels!.bricks).toBeNull();
+    expect(betweenLevels!.levelsClearedInRun).toBe(4);
     expect(rebuildBoardFromSnapshot(betweenLevels!)).toBeNull();
 
     const endlessSnap = sanitizeSavedRunSnapshot(
@@ -101,8 +102,9 @@ describe('saved run snapshots (save & continue)', () => {
         bricks: [{ row: 0, col: 0, color: 5 }],
         colorQueue: { currentColor: 5, upcoming: [1, 4], colorCount: 6 },
         lives: 2,
-        score: 18500,
-        runScore: 18500,
+        score: 1_250_000,
+        runScore: 1_250_000,
+        nextEndlessBonusBallScore: 2_000_000,
         slowMoRemainingSec: 4.1,
         ballSpeed: 520,
         elapsedSec: 120,
@@ -112,6 +114,7 @@ describe('saved run snapshots (save & continue)', () => {
     expect(endlessSnap).not.toBeNull();
     expect(endlessSnap!.endlessWave).toBe(6);
     expect(endlessSnap!.mode).toBe('endless');
+    expect(endlessSnap!.nextEndlessBonusBallScore).toBe(2_000_000);
   });
 
   it('rejects dead (0 lives), wrong-mode, or corrupted snapshots', () => {
